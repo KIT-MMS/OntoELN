@@ -1,0 +1,18 @@
+Creative Commons Attribution 4.0 International License
+
+Copyright (c) 2026 Hafiz Muhammad Noman
+
+Unless otherwise indicated, the documentation, RDF/OWL ontology files,
+ontology examples, diagrams, and example data in this repository are licensed
+under the Creative Commons Attribution 4.0 International License (CC BY 4.0).
+
+This licence does not apply to Python source code, JavaScript source code,
+CSS source code, HTML templates, dependency manifests, build configuration,
+or other software-related files. These are licensed under the Apache License,
+Version 2.0; see the LICENSE file.
+
+To view a copy of the CC BY 4.0 licence, visit:
+https://creativecommons.org/licenses/by/4.0/
+
+Full legal code:
+https://creativecommons.org/licenses/by/4.0/legalcode

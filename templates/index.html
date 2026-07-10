@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>OntoELN: Ontology to ELN Mapper</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+  <style>
+    /* ── ⓘ icon next to "Ontology" ── */
+    .fmt-info {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      vertical-align: middle;
+      margin-left: 4px;
+      cursor: help;
+    }
+    .fmt-icon {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #6366f1;
+      color: #fff;
+      font-size: 10px;
+      font-style: italic;
+      font-weight: 700;
+      font-family: Georgia, serif;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .fmt-tooltip {
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
+      position: absolute;
+      bottom: calc(100% + 10px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: #1e293b;
+      border-radius: 8px;
+      padding: 10px 12px;
+      width: 272px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.3);
+      transition: opacity 0.15s ease, visibility 0.15s ease;
+      z-index: 200;
+    }
+    .fmt-tooltip::after {
+      content: "";
+      position: absolute;
+      top: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      border: 7px solid transparent;
+      border-top-color: #1e293b;
+    }
+    .fmt-pill {
+      background: rgba(255,255,255,0.12);
+      border-radius: 4px;
+      padding: 3px 9px;
+      font-size: 0.74rem;
+      font-weight: 500;
+      color: #e2e8f0;
+      white-space: nowrap;
+    }
+    .fmt-info:hover .fmt-tooltip {
+      visibility: visible;
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-container">
+
+    <header class="app-header">
+      <div class="logo">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+          <polyline points="2 17 12 22 22 17"></polyline>
+          <polyline points="2 12 12 17 22 12"></polyline>
+        </svg>
+      </div>
+      <h1>OntoELN</h1>
+      <p>Ontology to ELN Mapper</p>
+    </header>
+
+    <!-- Step 1: Upload -->
+    <section class="card">
+      <div class="card-header">
+        <h2>1. Upload Ontology</h2>
+      </div>
+      <div class="card-body">
+        <div id="drop-zone" class="drop-zone">
+          <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <p class="drop-text">
+            Drag and drop your <strong>Ontology</strong><span class="fmt-info"><span class="fmt-icon">i</span><span class="fmt-tooltip"><span class="fmt-pill">Turtle</span><span class="fmt-pill">RDF/XML</span><span class="fmt-pill">N-Triples</span><span class="fmt-pill">Notation3</span><span class="fmt-pill">JSON-LD</span><span class="fmt-pill">TriG</span><span class="fmt-pill">N-Quads</span></span></span> file here
+          </p>
+          <p class="drop-subtext">or</p>
+          <label for="file-input" class="btn btn-secondary">Browse Files</label>
+          <input type="file" id="file-input" accept=".ttl,.turtle,.owl,.rdf,.xml,.nt,.n3,.jsonld,.trig,.nq,.nquads" class="hidden-input" />
+        </div>
+        <div id="upload-msg" class="msg-box hidden"></div>
+      </div>
+    </section>
+
+    <!-- Step 2: Convert -->
+    <section class="card">
+      <div class="card-header">
+        <h2>2. Map to Kadi4Mat</h2>
+      </div>
+      <div class="card-body">
+
+        <div class="form-group">
+          <label for="select-file">Select uploaded file:</label>
+          <select id="select-file" class="form-control"></select>
+        </div>
+
+        <div class="form-group">
+          <label for="select-instance">Select Kadi4Mat instance:</label>
+          <select id="select-instance" class="form-control"></select>
+          <div id="instance-msg" class="msg-box hidden" style="margin-top: 6px; font-size: 0.82rem;"></div>
+        </div>
+
+        <button id="convert-btn" class="btn btn-primary btn-block">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 8px; vertical-align: middle;">
+            <path d="M5 12h14"></path>
+            <path d="m12 5 7 7-7 7"></path>
+          </svg>
+          Start Mapping
+        </button>
+
+        <!-- Progress and Results -->
+        <div id="progress-area" class="progress-area hidden">
+          <div class="progress-header">
+            <span id="progress-text">Initializing...</span>
+          </div>
+          <progress id="progress-bar" value="0" max="100"></progress>
+          <div id="result" class="msg-box hidden"></div>
+        </div>
+
+      </div>
+    </section>
+
+  </div>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

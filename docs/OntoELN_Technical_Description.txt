@@ -1,0 +1,814 @@
+================================================================================
+OntoELN: A Web-Based Tool for Automated Mapping of OWL Ontologies
+to Electronic Laboratory Notebook Structures in Kadi4Mat
+================================================================================
+
+Authors: [Author Names]
+Affiliation: [Institution]
+Submitted to: [Target Journal]
+Date: May 2026
+
+--------------------------------------------------------------------------------
+ABSTRACT
+--------------------------------------------------------------------------------
+
+Research data management increasingly depends on the interoperability between
+formal ontologies and Electronic Laboratory Notebook (ELN) platforms. While
+ontologies provide machine-readable, semantically rich descriptions of research
+domains, ELN systems such as Kadi4Mat organise data as typed records linked
+through named relationships. Bridging these two worlds has, until now, required
+manual effort or custom scripts written for specific ontologies.
+
+This paper presents OntoELN, a web-based tool that automatically converts OWL
+ontologies -- in any of seven serialisation formats -- into structured Kadi4Mat
+resources. The system maps OWL classes to Kadi records, object properties to
+typed record links, and datatype properties to structured metadata fields
+(extras). It handles OWL restrictions, anonymous blank-node expressions,
+inverse properties, union and intersection class expressions, deprecated
+elements, and multilingual annotations. The conversion is driven by a single
+Python module, converter.py, which is described here in full architectural
+detail. A complete worked example using Metadata4Ing v1.4.0, a real-world
+engineering-research ontology developed within the NFDI4Ing consortium,
+accompanies each code block to ground the description in concrete behaviour.
+
+--------------------------------------------------------------------------------
+1. INTRODUCTION
+--------------------------------------------------------------------------------
+
+OWL ontologies encode domain knowledge with precision. A class in OWL carries
+a label, a definition, relationships to other classes, and constraints on those
+relationships. An ELN record carries a title, a type, free-text metadata, and
+links to other records. The conceptual overlap is significant, but the
+structural mismatch has historically made automated translation impractical:
+OWL restrictions are expressed as anonymous graph patterns; ELN links are named
+pairs of record identifiers; datatype ranges in OWL are XSD types, while ELN
+fields expect a small, fixed vocabulary of primitive types.
+
+OntoELN resolves this mismatch through a rule-based mapping engine implemented
+in Python. The tool accepts any RDF-serialised OWL ontology uploaded through a
+browser interface, parses it with the rdflib library, walks its class and
+property declarations, and calls the Kadi4Mat Python API (kadi-apy) to create
+the corresponding resources. Progress is streamed to the browser in real time
+via Server-Sent Events.
+
+The remainder of this paper is structured as follows. Section 2 describes the
+overall system architecture. Section 3 walks through each functional block of
+converter.py in sequence, using concrete excerpts from Metadata4Ing to show
+what the converter reads and what it writes to Kadi4Mat. Section 4 covers the
+web application layer. Section 5 discusses design decisions and limitations.
+Section 6 concludes.
+
+--------------------------------------------------------------------------------
+2. SYSTEM ARCHITECTURE
+--------------------------------------------------------------------------------
+
+OntoELN consists of three layers that communicate at runtime:
+
+  Frontend (HTML/CSS/JavaScript)
+    A single-page web interface, served by Flask from templates/index.html and
+    static/js/app.js. Users drag-and-drop or browse for an ontology file, select
+    a target Kadi4Mat instance from a dropdown populated by their ~/.kadiconfig,
+    and press "Start Mapping". A progress bar and status messages update live
+    without page reloads.
+
+  Backend (Flask, app.py)
+    A lightweight Flask application exposing five HTTP endpoints:
+      GET  /          -- serves the UI
+      GET  /files     -- lists previously uploaded ontology files
+      GET  /instances -- reads available Kadi4Mat instances from ~/.kadiconfig
+      POST /upload    -- validates and stores an uploaded ontology file
+      POST /convert   -- launches conversion in a background thread
+      GET  /progress  -- streams conversion progress as Server-Sent Events
+
+  Conversion engine (converter.py)
+    A single function, convert_ttl_to_kadi(), that takes a file path and a
+    Kadi4Mat instance name, parses the ontology, and writes the full resource
+    graph to Kadi4Mat. It is the subject of Section 3.
+
+The architecture deliberately keeps the conversion engine free of web framework
+dependencies. It can be called from the Flask backend, from a command-line
+script, or from test code without modification.
+
+--------------------------------------------------------------------------------
+3. THE CONVERSION ENGINE: converter.py
+--------------------------------------------------------------------------------
+
+The file is organised into module-level declarations followed by one large
+function, convert_ttl_to_kadi(). The function is internally divided into
+thirteen numbered steps. Each step is described below alongside the relevant
+code block and a matching example drawn from Metadata4Ing v1.4.0.
+
+-- 3.1 Module-level type mapping (TYPE_MAPPING) --
+
+At the top of the file, a dictionary maps every XSD primitive type name to one
+of Kadi4Mat's five supported field types: "str", "int", "float", "bool", and
+"date". The keys are lowercase local names of XSD types (e.g., "decimal",
+"datetimestamp", "nonnegativeinteger"). A few domain-specific strings such as
+"formulatype" and "anyuri" are mapped to "str" as reasonable defaults.
+
+This table is consulted whenever the converter encounters a datatype property
+range or a literal value and needs to decide what Kadi type to assign. For
+example, in Metadata4Ing:
+
+  :startOfProject rdf:type owl:DatatypeProperty ;
+      rdfs:domain schema:Project ;
+      rdfs:range xsd:date .
+
+The range local name "date" hits the TYPE_MAPPING key "date" and the resulting
+Kadi extra field is created with type "date". Similarly:
+
+  :hasVariableDescription rdf:type owl:DatatypeProperty ;
+      rdfs:domain pims-ii:Variable ;
+      rdfs:range xsd:string .
+
+"string" maps to "str", so the extra field for this property carries type "str".
+
+-- 3.2 Format detection (_detect_format) --
+
+Before parsing, the converter inspects the file extension to select the correct
+rdflib serialisation format. The function maps seven extension groups:
+
+  .ttl / .turtle       -> turtle
+  .owl / .rdf / .xml   -> xml  (RDF/XML; OWL files are RDF/XML)
+  .nt                  -> nt
+  .n3                  -> n3
+  .jsonld              -> json-ld
+  .trig                -> trig
+  .nq / .nquads        -> nquads
+
+An unknown extension falls back to "turtle". This matters because rdflib will
+raise a clear parse error if the content does not match the declared format,
+which surfaces the problem immediately rather than silently producing an empty
+graph.
+
+-- 3.3 Identifier generation (generate_identifier_with_timestamp) --
+
+Kadi4Mat requires every record and collection to carry a unique identifier of
+at most fifty characters, composed only of lowercase alphanumerics, hyphens,
+and underscores. The generator sanitises the human label of the ontology node
+(stripping diacritics and special characters, converting spaces to hyphens,
+lowercasing everything) and appends a timestamp suffix in the form
+-YYYY-MM-DD_HH-MM-SS. The label portion is truncated so the total stays within
+fifty characters.
+
+For Metadata4Ing's top-level ontology node whose English label resolves to
+"Metadata4Ing", a collection identifier such as
+"metadata4ing-2026-05-06_14-30-22" is produced. For the class :ProcessingStep,
+whose label is "processing step", the record identifier becomes something like
+"processing-step-2026-05-06_14-30-25". The timestamp guarantees uniqueness even
+when the same ontology is uploaded twice within one session.
+
+-- 3.4 Main function signature and mapping strategy --
+
+convert_ttl_to_kadi() accepts three arguments: the file path, the Kadi4Mat
+instance name (a key in ~/.kadiconfig), and an optional progress_callback that
+accepts a percentage integer and a status string. The callback is what lets the
+Flask backend stream progress to the browser without polling.
+
+The overall mapping strategy, documented in the function's docstring, is:
+
+  * One Kadi collection per ontology
+  * One Kadi record per OWL class that participates in at least one property
+  * OWL ObjectProperty (domain -> range) -> named record link
+    (the property IRI is stored in the link's term field)
+  * OWL DatatypeProperty (domain -> range) -> extra field on the domain record
+    (with the property IRI stored in the extra's term field)
+  * OWL Restrictions (from rdfs:subClassOf or owl:equivalentClass):
+      - Object-property restriction  -> record link
+      - Data-property restriction    -> extra field on the subject record
+  * Restriction operators handled: someValuesFrom, allValuesFrom, hasValue,
+    cardinality, minCardinality, maxCardinality, and their qualified variants
+  * owl:deprecated "true" nodes are silently excluded from all outputs
+
+-- 3.5 Step 1: Graph parsing and deprecated-node detection --
+
+The first thing the function does is call rdflib's Graph.parse() using the
+format string returned by _detect_format(). Three additional namespace bindings
+are declared -- SKOS, DCT, and FOAF -- because Metadata4Ing and many similar
+ontologies use these vocabularies for labels, definitions, and contributor
+metadata.
+
+Immediately after parsing, the converter scans every triple whose predicate is
+owl:deprecated and collects the subjects of those triples where the object is
+the string "true" or "1" into a set called deprecated_nodes. A helper function,
+is_deprecated(), checks membership in this set.
+
+This matters substantially for Metadata4Ing v1.4.0, which deprecated several
+properties in this release cycle. For example:
+
+  :hasAdmissibleUnit rdf:type owl:ObjectProperty ;
+      owl:deprecated "true"^^xsd:boolean ;
+      rdfs:label "obsolete has admissible unit"@en .
+
+  :hasCoverageInterval rdf:type owl:ObjectProperty ;
+      owl:deprecated "true"^^xsd:boolean .
+
+Both of these appear in the file but should not produce links or extras in the
+Kadi output. The deprecated-node set catches them at the earliest possible stage,
+before any processing logic runs, so no downstream code needs to individually
+check for the deprecated flag.
+
+-- 3.6 Step 2: Label and description helpers --
+
+Four interrelated helper functions resolve human-readable text from ontology
+nodes. Understanding them is essential for understanding what ends up in Kadi
+record titles, descriptions, and extra field labels.
+
+get_label(uri)
+  Returns the best available human label for a URIRef or BNode. For named URIs,
+  it searches, in order: skos:prefLabel (English first, then any language),
+  rdfs:label, dct:title, foaf:name, skos:altLabel. If none are found, it falls
+  back to the local name extracted after the last # or / in the URI string.
+
+  For blank nodes, the function recognises several anonymous expression patterns:
+  union classes, intersection classes, and OWL restrictions. An anonymous
+  restriction BNode gets a synthetic label like "BN3_Restriction_on_onProperty".
+  An anonymous inverse-property expression -- the pattern [ owl:inverseOf P ] --
+  is resolved to P's named inverse if one is declared in the graph, or to the
+  string "inverse of <P's label>" otherwise.
+
+  Example from Metadata4Ing. The class :ProcessingStep carries:
+
+    rdfs:label "processing step"@en ,
+               "Arbeitsschritt"@de .
+
+  The function finds the English rdfs:label and returns "processing step". The
+  resulting Kadi record title is "processing step".
+
+get_description(uri)
+  Collects all descriptive metadata for a class node into a single multi-section
+  string. It queries fifteen annotation properties including rdfs:comment,
+  skos:definition, dct:description, skos:note, skos:scopeNote, dct:creator, and
+  dct:license. Every language variant of each annotation is preserved, tagged
+  with its language code (e.g., "@en", "@de"), so that multilingual ontologies
+  like Metadata4Ing are fully represented in the Kadi record's description body.
+
+  For the ontology node itself, the Metadata4Ing header contains:
+
+    dct:creator "Metadata4Ing Workgroup" ;
+    dct:license <https://creativecommons.org/licenses/by/4.0/> ;
+    rdfs:comment """..."""@en .
+
+  All of this ends up formatted as a multi-section description string attached
+  to the Kadi collection that represents the ontology.
+
+get_prop_description(prop_uri)
+  Mirrors get_description() but targets annotation properties relevant to OWL
+  properties rather than classes: skos:definition, rdfs:comment, skos:note,
+  skos:scopeNote, and skos:editorialNote are the primary targets. The full
+  text is attached as the "description" field on every Kadi extra that the
+  property generates.
+
+  For :hasVariableDescription in Metadata4Ing:
+
+    rdfs:comment "Textual and human readable description of a variable in a
+                  research context"@en ,
+                 "Textuelle und menschenlesbare Beschreibung einer Variablen
+                  im Forschungskontext"@de .
+
+  Both language variants are collected and written into the description of the
+  corresponding Kadi extra field under the heading "# Comment".
+
+_val_with_lang(v)
+  A utility that appends a language tag to a Literal's string value when one is
+  present, producing strings like "processing step @en" and "Arbeitsschritt @de".
+  This ensures that when multiple language variants of an annotation coexist,
+  they remain distinguishable in the collected output text.
+
+-- 3.7 Step 3: Datatype and literal helpers --
+
+Three functions classify nodes and values in terms relevant to the Kadi type
+system.
+
+is_datatype_node(node)
+  Returns True when a node represents a datatype rather than a class. It checks
+  for XSD URIs, rdfs:Datatype declarations, anonymous BNodes with owl:onDatatype
+  (restricted datatypes), and BNodes containing a unionOf list whose members are
+  all datatypes. This distinction is critical for deciding whether a property
+  range should produce an extra field (datatype) or a record link (class).
+
+literal_to_kadi_type(lit)
+  Extracts the XSD datatype from a Literal, looks it up in TYPE_MAPPING, and
+  returns the corresponding Kadi type string. If the Literal has no explicit
+  datatype, it calls rdflib's toPython() and uses Python's isinstance() checks
+  to infer the type.
+
+infer_property_kind(prop, filler)
+  Heuristically classifies a property as "object" or "data" using graph triples.
+  It first checks for an explicit rdf:type declaration (OWL.ObjectProperty,
+  OWL.DatatypeProperty, OWL.AnnotationProperty). If none is found, it examines
+  the filler argument: a Literal or a node that is_datatype_node() returns "data";
+  anything else returns "object". As a last resort, it inspects the property's
+  rdfs:range declarations.
+
+  An important edge case handled here concerns anonymous inverse-property BNodes
+  of the form [ owl:inverseOf P ]. Metadata4Ing uses this pattern in:
+
+    :NumericalAssignment rdfs:subClassOf
+        [ rdf:type owl:Restriction ;
+          owl:onProperty [ owl:inverseOf pims-ii:isValueInAssignment ] ;
+          owl:someValuesFrom sis:Real ] .
+
+  Before consulting the type registry, infer_property_kind() calls
+  resolve_inverse_prop() to replace the anonymous BNode with the named effective
+  property, then classifies that named property. Without this step the function
+  would encounter an untyped BNode and default to "data", creating a spurious
+  extra field instead of the correct record link.
+
+-- 3.8 Step 4: Extra-entry builder --
+
+build_extra_entry(prop_uri, range_node, literal_value)
+  Constructs one or more Kadi extra-entry dictionaries for a single data
+  property. Every entry carries at minimum:
+    key         -- the human label of the property (from get_label)
+    type        -- the mapped Kadi type
+    term        -- the full IRI of the property (stored in Kadi's term field)
+    description -- the property's annotation text (from get_prop_description)
+
+  When a concrete literal value is available (hasValue restrictions), a "value"
+  key is added.
+
+  The function handles three range patterns:
+
+  (a) Named URIRef range -- the local name is looked up in TYPE_MAPPING.
+      Example: :hasVariableDescription with rdfs:range xsd:string produces
+      {"key": "has variable description", "type": "str", "term": "http://..."}.
+
+  (b) Restricted datatype BNode with owl:onDatatype -- the base type is extracted.
+      Example: :orcidId has a range BNode with owl:onDatatype xsd:string and a
+      pattern restriction. The function extracts "string", maps it to "str", and
+      produces {"key": "has ORCID ID", "type": "str", "term": "http://..."}.
+
+  (c) Union-of-datatypes BNode -- the function creates a single extra of type
+      "list" whose value is a list of typed slots.
+
+dedupe_extras(extras)
+  Before attaching extras to a record, this function removes entries that share
+  an identical (key, type, value) triple. Duplicates arise naturally when a
+  property appears in both a direct domain declaration and a restriction on the
+  same class. Without deduplication, the Kadi API would receive redundant fields.
+
+-- 3.9 Step 5: Blank-node container helpers --
+
+Some OWL ontologies express complex range constraints as anonymous
+intersectionOf BNodes rather than named classes. Metadata4Ing uses this for
+object properties whose range is a union:
+
+  :configures rdfs:range [ rdf:type owl:Class ;
+      owl:unionOf ( :Method :Tool ) ] .
+
+The label_container_bnode() function assigns a human-readable synthetic label
+to such an anonymous node (e.g., "BN1_configures_parm") and registers it in
+a global dictionary.
+
+collect_container_contents() then walks the intersectionOf list inside the
+container BNode, classifying each member restriction as either a data entry
+(to be added as an extra on the container's record) or an object link (to be
+added as a record link pointing to the named class). This allows complex
+anonymous range expressions to be partially decomposed and represented in Kadi,
+even though Kadi has no direct equivalent of anonymous class expressions.
+
+resolve_class_list(node)
+  Expands a unionOf list into a list of member URIRefs, enabling the converter
+  to iterate over union members and create one link per member. An
+  intersectionOf node is passed through as a single element, to be handled by
+  the container machinery described above.
+
+-- 3.10 Step 6: Restriction walkers --
+
+A family of functions traverses the restriction graph attached to each class.
+
+extract_restriction_nodes(expr_node)
+  Recursively yields all OWL.Restriction BNodes reachable from an expression
+  node, descending into intersectionOf and unionOf lists. This handles nested
+  expressions like equivalentClass [ intersectionOf ( :A [ owl:Restriction ... ]
+  [ owl:Restriction ... ] ) ].
+
+iter_class_restrictions(cls)
+  Drives extract_restriction_nodes() over all rdfs:subClassOf and
+  owl:equivalentClass expressions of a given class, yielding every restriction
+  node associated with that class.
+
+restriction_qualifier(restr_node)
+  Returns a short string describing the OWL restriction operator:
+    someValuesFrom     -> "some"
+    allValuesFrom      -> "only"
+    hasValue           -> "value"
+    cardinality N      -> "exactly N"
+    minCardinality N   -> "min N"
+    maxCardinality N   -> "max N"
+
+  This qualifier is embedded in the Kadi link name, so a link from
+  ProcessingStep to Tool via :hasEmployedTool with a someValuesFrom restriction
+  would be labelled "has employed tool (some)".
+
+restriction_object_targets(prop, filler, restr_node)
+  Determines the set of target class nodes for an object-property restriction.
+  It looks for the filler first, then falls back to owl:onClass, then to the
+  property's own rdfs:range declarations. If no target is found anywhere, a
+  synthetic anonymous BNode is created as a placeholder so the link is not lost.
+
+restriction_data_entries(prop, filler, restr_node)
+  Builds extra entries for a data-property restriction. A hasValue restriction
+  with a concrete Literal value produces an entry that includes the actual
+  value. All other cases produce a typed entry without a pre-set value.
+
+-- 3.11 Step 7: Object-property domain/range links --
+
+This step iterates over every node typed as owl:ObjectProperty and constructs
+forward links from each domain class to each range class.
+
+Several Metadata4Ing properties illustrate the different patterns handled:
+
+(a) Simple domain and range:
+
+    :hasEmployedTool rdf:type owl:ObjectProperty ;
+        rdfs:domain :ProcessingStep ;
+        rdfs:range :Tool .
+
+    The converter creates one link: ProcessingStep --"(can) has employed tool"--> Tool.
+    The qualifier "(can)" distinguishes direct domain/range associations from
+    restriction-derived links. The term_iri field on the link stores the full IRI
+    of :hasEmployedTool.
+
+(b) Union domain:
+
+    :hasParameter rdfs:domain [ owl:unionOf ( :Method :Tool ) ] ;
+        rdfs:range pims-ii:Variable .
+
+    Two links are created, tagged to indicate union membership:
+    Method  --"(can) has parameter [U 1/2]"--> Variable
+    Tool    --"(can) has parameter [U 2/2]"--> Variable
+
+(c) Union range:
+
+    :configures rdfs:domain :Configuration ;
+        rdfs:range [ owl:unionOf ( :Method :Tool ) ] .
+
+    Two links:
+    Configuration --"(can) configures [U 1/2]"--> Method
+    Configuration --"(can) configures [U 2/2]"--> Tool
+
+(d) Explicit inverse property:
+
+    :hasEmployedTool owl:inverseOf :isEmployedToolIn .
+
+    The converter additionally creates the inverse link:
+    Tool --"(can) is employed tool in"--> ProcessingStep
+
+    This ensures bidirectional navigation within Kadi4Mat's record graph.
+
+Deprecated properties are skipped entirely at the start of this loop. The
+three deprecated object properties in Metadata4Ing v1.4.0 (:hasAdmissibleUnit,
+:hasCoverageInterval, :hasExpandedUnc) produce no links.
+
+-- 3.12 Step 8: Restriction-derived links and data extras --
+
+After handling direct domain/range declarations, the converter iterates over
+every named class and walks its OWL restrictions.
+
+For each restriction, infer_property_kind() determines whether the constrained
+property is an object property or a data property. The two cases produce
+different outputs:
+
+Object-property restriction -> record link
+  Qualifier and target are determined by restriction_qualifier() and
+  restriction_object_targets(). For each (non-deprecated) target, add_class_link()
+  is called. The link name embeds the qualifier, e.g. "has assigned value (some)".
+
+  Example from Metadata4Ing. The class pims-ii:Assignment carries:
+
+    pims-ii:Assignment rdfs:subClassOf
+        [ owl:onProperty [ owl:inverseOf pims-ii:isValueInAssignment ] ;
+          owl:someValuesFrom pims-ii:Value ] .
+
+  The anonymous inverse-property BNode [ owl:inverseOf pims-ii:isValueInAssignment ]
+  is resolved: the converter finds that m4i:hasAssignedValue declares
+  owl:inverseOf pims-ii:isValueInAssignment, so the effective property becomes
+  m4i:hasAssignedValue. The result is a link:
+  Assignment --"has assigned value (some)"--> Value
+
+Data-property restriction -> extra field
+  The extra entries produced by restriction_data_entries() are accumulated in a
+  per-class dictionary (restriction_data_extras) and applied to the class record
+  in Step 12.
+
+Named class members inside intersectionOf expressions are also handled in this
+step. A class declared equivalent to an intersection of named classes and
+restrictions (a common modelling pattern for defined classes) produces one
+"intersection member" link per named class in the intersection, labelled
+"intersection member [N k/n]".
+
+-- 3.13 Step 9: Connecting to Kadi4Mat and creating the collection --
+
+After all graph analysis is complete, the converter establishes a connection to
+the selected Kadi4Mat instance using KadiManager(instance=kadi_instance), where
+the instance name comes from ~/.kadiconfig.
+
+The ontology's top-level node is identified by looking for the subject of
+rdf:type owl:Ontology. Its label and description are extracted and used to
+create the Kadi collection. For Metadata4Ing, this node is:
+
+    <http://w3id.org/nfdi4ing/metadata4ing#>
+        rdf:type owl:Ontology ;
+        dct:title "Metadata4Ing: An ontology for describing the generation
+                   of research data within a scientific activity."@en ;
+        rdfs:label "Metadata4Ing"@en .
+
+get_label() returns "Metadata4Ing" (the English rdfs:label is preferred over
+the longer dct:title). The collection is created with this title, a
+timestamp-based identifier, and a description assembled from the ontology's
+dct:creator, dct:license, rdfs:comment, and other annotation properties.
+
+-- 3.14 Step 10: The ensure_record helper --
+
+ensure_record(node) is the central mechanism for creating Kadi records on
+demand. It checks a dictionary (record_map) to see if a record already exists
+for the given ontology node. If not, it:
+
+  1. Resolves the label with get_label()
+  2. Generates a unique identifier with generate_identifier_with_timestamp()
+  3. Calls manager.record(..., create=True) to create the Kadi record
+  4. Links the new record to the ontology's collection via
+     collection.add_record_link()
+  5. Stores the record in record_map and in a list of created record IDs
+
+The type field of the Kadi record is set to the same string as the title. Tags
+are initialised with the class label. The extras list is left empty at creation
+time; datatype properties are added in Step 12 after all records exist, so that
+cross-record extras (properties whose domain spans multiple classes) are handled
+uniformly.
+
+-- 3.15 Step 11: Creating records and links --
+
+This is the main output loop. It iterates over class_links -- the dictionary
+built in Steps 7 and 8 -- and for each domain class, calls ensure_record() to
+obtain or create a Kadi record, then calls ensure_record() for each range class
+and establishes a named link between them via record.link_record().
+
+The link name is composed according to four rules:
+
+  * If the property URI is owl:intersectionOf (a sentinel for intersection-
+    member links): "intersection member [tag]"
+  * If the qualifier is "can" (direct domain/range): "(can) <property label>"
+  * Otherwise: "<property label> (<qualifier>)"
+
+In every case a union or intersection tag suffix may be appended: "[U k/n]"
+for union members, "[N k/n]" for intersection members.
+
+The term_iri field on each link stores the full IRI of the ontology property,
+preserving machine-readable semantics within Kadi4Mat's term field system.
+
+Both ends of every successfully created link are recorded in a set called
+linked_nodes, which is later used by the subclass-of step.
+
+-- 3.16 Step 12: Adding data properties as extras --
+
+After all records and object-property links exist, the converter attaches
+metadata fields. It iterates over all classes (combining the set of OWL-declared
+classes with the keys of record_map and the keys of restriction_data_extras) and
+constructs an extras list for each from three sources:
+
+  (a) Restriction-derived extras (from restriction_data_extras, built in Step 8)
+  (b) Blank-node container data extras (from bnode_container_contents)
+  (c) Direct OWL DatatypeProperty declarations with rdfs:domain equal to the class
+
+Several concrete Metadata4Ing examples illustrate this:
+
+  :hasVariableDescription rdf:type owl:DatatypeProperty ;
+      rdfs:domain pims-ii:Variable ;
+      rdfs:range xsd:string .
+
+  Source (c) applies. The domain is pims-ii:Variable. build_extra_entry() is
+  called, producing:
+  {
+    "key": "has variable description",
+    "type": "str",
+    "term": "http://w3id.org/nfdi4ing/metadata4ing#hasVariableDescription",
+    "description": "# Comment\n\nTextual and human readable description... @en\n\n
+                    Textuelle und menschenlesbare... @de"
+  }
+  This entry is added to the extras list of the pims-ii:Variable Kadi record.
+
+  :startOfProject rdf:type owl:DatatypeProperty ;
+      rdfs:domain schema:Project ;
+      rdfs:range xsd:date .
+
+  The range local name "date" maps to Kadi type "date". The extra is:
+  {"key": "project start date", "type": "date", "term": "http://..."}
+
+  :orcidId rdf:type owl:DatatypeProperty ;
+      rdfs:domain prov:Person ;
+      rdfs:range [ rdf:type rdfs:Datatype ;
+                   owl:onDatatype xsd:string ; ... ] .
+
+  The range is an anonymous BNode with owl:onDatatype xsd:string. The converter
+  extracts the base type "string", maps it to "str":
+  {"key": "has ORCID ID", "type": "str", "term": "http://..."}
+
+After the extras list for a class is assembled, dedupe_extras() is called. If
+the class already has a Kadi record (from Step 11), record.add_metadata(extras,
+force=True) updates it. If the class had only datatype properties and no object
+properties -- meaning it never appeared in class_links and has no record yet --
+a new record is created at this point with the extras included at creation.
+
+-- 3.17 Step 13: SubClassOf links between existing records --
+
+The final step adds "is subclass of" links between records that are already in
+record_map, reflecting the rdfs:subClassOf hierarchy within Kadi4Mat.
+
+The step applies a selective filter to avoid cluttering the Kadi graph with
+redundant taxonomic links between classes that are already connected by richer
+object-property or restriction links. Specifically, a subclass-of link is
+created only when at least one of the two ends has not yet received any other
+link (i.e., it is not in the linked_nodes set). This "Option B" filter keeps
+the Kadi graph navigable: classes that already have rich connectivity do not
+accumulate additional taxonomic edges, while isolated classes that would
+otherwise appear as disconnected records are rescued by a subclass-of link.
+
+Example from Metadata4Ing:
+
+  :NumericalVariable rdfs:subClassOf pims-ii:Variable .
+
+If :NumericalVariable already has object-property links (via :hasKindOfQuantity
+and :hasUnit) and pims-ii:Variable also has links (via :hasValue,
+:hasVariableDescription, etc.), both are in linked_nodes and the subclass-of
+link is suppressed. However, for a class such as :BooleanVariable, which has
+no direct object-property relationships:
+
+  :BooleanVariable rdfs:subClassOf pims-ii:Variable .
+
+:BooleanVariable would not be in linked_nodes after Steps 11 and 12. The
+subclass-of link is therefore created:
+BooleanVariable --"is subclass of" (term: rdfs:subClassOf)--> Variable
+
+This ensures that :BooleanVariable appears as a connected record in Kadi4Mat
+rather than an orphaned node.
+
+--------------------------------------------------------------------------------
+4. THE WEB APPLICATION LAYER
+--------------------------------------------------------------------------------
+
+-- 4.1 Flask backend (app.py) --
+
+The backend is kept intentionally minimal. Its most substantive logic beyond
+routing is in three areas:
+
+File management
+  Uploaded ontology files are stored in an uploads/ directory. A rotation
+  function (_rotate_files) ensures that at most five files are kept, deleting
+  the oldest by modification time when the limit is exceeded. Filenames are
+  sanitised with Werkzeug's secure_filename() before storage.
+
+Instance discovery
+  The /instances endpoint reads ~/.kadiconfig using Python's configparser. Every
+  section other than [global] is treated as a Kadi4Mat instance name. The
+  [global] section's "default" key identifies the pre-selected instance. The
+  endpoint returns a JSON object with the instance list ordered so the default
+  appears first, and a warning string if the config file is missing.
+
+Progress streaming
+  A module-level dictionary (progress_state) holds the current status, progress
+  percentage, and status message for the running conversion. The /convert
+  endpoint launches the conversion in a daemon thread and returns HTTP 202
+  immediately. The /progress endpoint returns a Response with
+  mimetype="text/event-stream" that loops over progress_state, emitting a JSON
+  payload every 0.8 seconds, and terminates when status reaches "done" or
+  "error".
+
+  This design means the client's EventSource connection receives live updates
+  without long-polling and without WebSocket complexity.
+
+-- 4.2 Frontend (app.js and index.html) --
+
+Two aspects of the frontend are worth noting in a technical description.
+
+Dual upload path
+  The file upload zone supports both drag-and-drop (via the HTML5 drag-event API)
+  and click-to-browse (via a visually hidden file input). Both paths funnel into
+  a single handleUpload() function that performs a client-side extension check
+  before issuing the POST /upload request. The server performs the same check
+  independently, so the client-side filter is a usability aid, not a security
+  control.
+
+Live progress binding
+  On "Start Mapping", the frontend first opens an EventSource to /progress, then
+  issues the POST /convert. The EventSource handler updates the progress bar and
+  status text on each message event. When the payload's status field reaches
+  "done" or "error", the handler closes the EventSource and re-enables the
+  button. This ordering -- EventSource before POST -- ensures no progress events
+  are missed even if the conversion thread starts very quickly.
+
+The ⓘ tooltip next to "Ontology" in the upload card is implemented in pure CSS
+using a hover-triggered absolutely-positioned span. It lists the supported
+format pills (Turtle, RDF/XML, N-Triples, etc.) without any JavaScript.
+
+--------------------------------------------------------------------------------
+5. DISCUSSION
+--------------------------------------------------------------------------------
+
+5.1 What the mapping preserves and what it loses
+
+The mapping preserves the semantic content that is most useful for ELN-based
+research data management: class identity (as record titles and types), rich
+multilingual annotations (as Kadi descriptions and extra descriptions), typed
+metadata fields (as extras with Kadi type codes), and interclass relationships
+(as named, IRI-annotated record links).
+
+What the mapping cannot express in Kadi4Mat includes SWRL rules, property
+chains (owl:propertyChainAxiom), disjointness axioms, and OWL individuals. These
+constructs have no structural equivalent in an ELN's flat record model. They are
+silently ignored. Implementers who need to preserve this information should
+attach the original ontology file as a Kadi record attachment.
+
+5.2 Scalability
+
+The converter holds the entire RDF graph in memory using rdflib's default
+in-memory store. For very large ontologies (several hundred thousand triples),
+memory consumption may be significant. The current architecture is appropriate
+for domain ontologies of the size typical in engineering and materials science
+(Metadata4Ing contains roughly 2,500 triples); it is not designed for
+knowledge graphs at the scale of DBpedia or Wikidata.
+
+5.3 Concurrency
+
+The Flask backend permits only one conversion at a time. A second POST /convert
+request while a conversion is running returns HTTP 409. This is appropriate for
+a single-user or small-group deployment. A production system serving many
+concurrent users would need a proper task queue (Celery, RQ) in place of the
+single progress_state dictionary.
+
+5.4 Provenance and reproducibility
+
+Every Kadi record link stores the originating property IRI in Kadi4Mat's term
+field, and every extra stores its property IRI in the term field as well. This
+means the original ontological semantics are recoverable from the Kadi graph
+without consulting the source ontology file, supporting downstream reproducibility
+of the mapping.
+
+--------------------------------------------------------------------------------
+6. CONCLUSION
+--------------------------------------------------------------------------------
+
+OntoELN demonstrates that the structural gap between OWL ontologies and ELN
+record systems is bridgeable through systematic rule application. The thirteen
+processing steps in converter.py cover the full range of OWL constructs
+encountered in real engineering ontologies -- including anonymous blank-node
+expressions, qualified cardinality restrictions, inverse properties, union and
+intersection class expressions, and deprecated elements -- and produce a Kadi4Mat
+resource graph that preserves both the structure and the semantic annotations of
+the source ontology.
+
+The tool is designed to be extended. The TYPE_MAPPING table is the only place
+where XSD-to-Kadi type decisions are concentrated; adding support for a new type
+requires one line. The format-detection function can be extended to new RDF
+serialisations without touching the converter logic. The Flask backend is
+replaceable: the conversion function has no web framework dependency and can be
+driven from any Python environment.
+
+The worked example with Metadata4Ing v1.4.0 shows that a complex, multi-prefix,
+multilingual ontology from the NFDI4Ing consortium -- one that combines concepts
+from EMMO, PROV-O, DCAT, QUDT, PIMS-II, and SSN -- can be converted into a
+navigable, semantically annotated Kadi4Mat collection without manual
+intervention. This lowers the barrier to ontology-guided research data
+management in laboratory environments that already use Kadi4Mat.
+
+--------------------------------------------------------------------------------
+ACKNOWLEDGEMENTS
+--------------------------------------------------------------------------------
+
+[To be completed by the authors.]
+
+--------------------------------------------------------------------------------
+DATA AND SOFTWARE AVAILABILITY
+--------------------------------------------------------------------------------
+
+The source code for OntoELN is available at [repository URL]. The Metadata4Ing
+ontology used in the worked example is available at
+https://w3id.org/nfdi4ing/metadata4ing under a Creative Commons Attribution 4.0
+licence. Kadi4Mat is available at https://kadi4mat.iam.kit.edu.
+
+--------------------------------------------------------------------------------
+REFERENCES
+--------------------------------------------------------------------------------
+
+[1] Metadata4Ing Workgroup (2025). Metadata4Ing: An ontology for describing the
+    generation of research data within a scientific activity. v1.4.0.
+    http://w3id.org/nfdi4ing/metadata4ing/1.4.0
+
+[2] Kadi4Mat development team. Kadi4Mat: A research data infrastructure for
+    managing and exchanging research data and data-related processes in materials
+    science and related disciplines. https://kadi4mat.iam.kit.edu
+
+[3] Lassila, O., Swick, R. R. (1999). Resource Description Framework (RDF) Model
+    and Syntax Specification. W3C Recommendation.
+
+[4] Hitzler, P., Krotzsch, M., Parsia, B., Patel-Schneider, P. F., Rudolph, S.
+    (2009). OWL 2 Web Ontology Language Primer. W3C Recommendation.
+
+[5] Motik, B., Grau, B. C., Horrocks, I., Wu, Z., Fokoue, A., Lutz, C. (2009).
+    OWL 2 Web Ontology Language Profiles. W3C Recommendation.
+
+================================================================================
+END OF DOCUMENT
+================================================================================

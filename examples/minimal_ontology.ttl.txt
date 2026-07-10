@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: CC-BY-4.0
+# Copyright 2026 Hafiz Muhammad Noman
+
+@prefix : <https://w3id.org/ontoeln/examples/minimal-ontology#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix vann: <http://purl.org/vocab/vann/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://w3id.org/ontoeln/examples/minimal-ontology>
+    a owl:Ontology ;
+    dcterms:title "Minimal OntoELN Example Ontology"@en ;
+    dcterms:description """
+A minimal RDF/OWL ontology for testing OntoELN.
+
+The ontology describes a simple simulation-result workflow:
+a Raw Result employs a Tool, and a Tool has an Inferred Result.
+It is deliberately small and includes ontology metadata, entity annotations,
+object-property definitions, and OWL existential restrictions.
+"""@en ;
+    dcterms:creator "Hafiz Muhammad Noman" ;
+    dcterms:created "2026-07-10"^^xsd:date ;
+    dcterms:modified "2026-07-10"^^xsd:date ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    dcterms:language <http://id.loc.gov/vocabulary/iso639-1/en> ;
+    dcterms:subject "Ontology engineering"@en ,
+                    "Research data management"@en ,
+                    "Electronic laboratory notebooks"@en ;
+    vann:preferredNamespacePrefix "ontoeln-example" ;
+    vann:preferredNamespaceUri "https://w3id.org/ontoeln/examples/minimal-ontology#" ;
+    owl:versionIRI <https://w3id.org/ontoeln/examples/minimal-ontology/1.0.0> ;
+    owl:versionInfo "1.0.0" ;
+    rdfs:label "Minimal OntoELN Example Ontology"@en ;
+    rdfs:comment "A minimal, self-contained ontology used as a public OntoELN conversion example."@en .
+
+#################################################################
+#    Object Properties
+#################################################################
+
+:employsTool
+    a owl:ObjectProperty ;
+    rdfs:label "employs tool"@en ;
+    rdfs:comment "Relates a raw result to the tool used to produce or process it."@en ;
+    rdfs:domain :RawResult ;
+    rdfs:range :Tool ;
+    rdfs:isDefinedBy <https://w3id.org/ontoeln/examples/minimal-ontology> .
+
+:hasInferredResult
+    a owl:ObjectProperty ;
+    rdfs:label "has inferred result"@en ;
+    rdfs:comment "Relates a tool to an inferred result produced by its processing or analysis."@en ;
+    rdfs:domain :Tool ;
+    rdfs:range :InferredResult ;
+    rdfs:isDefinedBy <https://w3id.org/ontoeln/examples/minimal-ontology> .
+
+#################################################################
+#    Classes
+#################################################################
+
+:RawResult
+    a owl:Class ;
+    rdfs:label "Raw result"@en ;
+    rdfs:comment "A result directly produced by an experiment, measurement, or simulation before derived interpretation."@en ;
+    rdfs:isDefinedBy <https://w3id.org/ontoeln/examples/minimal-ontology> ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty :employsTool ;
+        owl:someValuesFrom :Tool
+    ] .
+
+:Tool
+    a owl:Class ;
+    rdfs:label "Tool"@en ;
+    rdfs:comment "A software application, instrument, or other tool used to produce, process, or analyse a result."@en ;
+    rdfs:isDefinedBy <https://w3id.org/ontoeln/examples/minimal-ontology> ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty :hasInferredResult ;
+        owl:someValuesFrom :InferredResult
+    ] .
+
+:InferredResult
+    a owl:Class ;
+    rdfs:label "Inferred result"@en ;
+    rdfs:comment "A result obtained through interpretation, analysis, modelling, or inference from another result."@en ;
+    rdfs:isDefinedBy <https://w3id.org/ontoeln/examples/minimal-ontology> .
